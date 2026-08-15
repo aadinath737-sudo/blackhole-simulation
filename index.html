@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MIT Portfolio - Advanced RK4 Black Hole Ray Marcher</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: sans-serif; }
+        canvas { width: 100vw; height: 100vh; display: block; }
+        #ui {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            color: #fff;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 10px 15px;
+            border-radius: 8px;
+            pointer-events: none;
+            z-index: 10;
+        }
+    </style>
+    <!-- Include lil-gui for interactive physics controls -->
+    <script src="https://cdn.jsdelivr.net/npm/lil-gui@0.18"></script>
+</head>
+<body>
+    <div id="ui">
+        <strong>Advanced RK4 Black Hole Ray Marcher</strong><br>
+        • Left-Click + Drag: Orbit Camera<br>
+        • Scroll: Zoom In/Out
+    </div>
+    <canvas id="glcanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('glcanvas');
+        const gl = canvas.getContext('webgl');
+
+        if (!gl) {
+            alert('WebGL not supported!');
+        }
+
+        // --- VERTEX SHADER ---
+        const vsSource = `
+            attribute vec2 position;
+            void main() {
+                gl_Position = vec4(position, 0.0, 1.0);
+            }
+        `;
+
+        // --- ADVANCED FRAGMENT SHADER ---
+        const fsSource = `
+            precision highp float;
+            uniform vec2 u_resolution;
+            uniform vec3 u_cameraPos;
+            uniform mat3 u_cameraMat;
+            uniform float u_time;
+
+            // Interactive Uniforms
+            uniform float u_rs;            // Schwarzschild Horizon Radius
+            uniform float u_diskSpeed;     // Orbital Disk Speed Scaling
+            uniform float u_dopplerPower;  // Beaming Intensity Factor
+
+            const int MAX_STEPS = 160;     
+            const float MIN_STEP = 0.008;   
+            const float MAX_STEP = 0.35;    
+
+            // Procedural Simplex-style Noise for Plasma Turbulence
+            vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+            vec2 mod289(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+            vec3 permute(vec3 x) { return mod289(((x*34.0)+1.0)*x); }
+
+            float snoise(vec2 v) {
+                const vec4 C = vec4(0.211324865405187, 0.366025403784439,
+                                 -0.577350269189626, 0.024390243902439);
+                vec2 i  = floor(v + dot(v, C.yy) );
+                vec2 x0 = v -   i + dot(i, C.xx);
+                vec2 i1;
+                i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+                vec4 x12 = x0.xyxy + C.xxzz;
+                x12.xy -= i1;
+                i = mod289(i);
+                vec3 p = permute( permute( i.y + vec3(0.0, i1.y, 1.0 ))
+                    + i.x + vec3(0.0, i1.x, 1.0 ));
+                vec3 m = max(0.5 - vec3(dot(x0,x0), dot(x12.xy,x12.xy), dot(x12.zw,x12.zw)), 0.0);
+                m = m*m ;
+                m = m*m ;
+                vec3 x = 2.0 * fract(p * C.www) - 1.0;
+                vec3 h = abs(x) - 0.5;
+                vec3 ox = floor(x + 0.5);
+                vec3 a0 = x - ox;
+                m *= 1.79284291400159 - 0.85373472095314 * ( a0*a0 + h*h );
+                vec3 g;
+                g.x  = a0.x  * x0.x  + h.x  * x0.y;
+                g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+                return 130.0 * dot(m, g);
+            }
+
+            // Geodesic acceleration function
+            vec3 getGeodesicAccel(vec3 p, vec3 v) {
+                float r = length(p);
+                vec3 h = cross(p, v);
+                float h2 = dot(h, h);
+                return -1.5 * u_rs * h2 * p / pow(r, 5.0);
+            }
+
+            // 4th-Order Runge-Kutta Integrator Step
+            void rk4Step(inout vec3 p, inout vec3 v, float dt) {
+                vec3 k1_v = v;
+                vec3 k1_a = getGeodesicAccel(p, k1_v);
+
+                vec3 p2 = p + 0.5 * dt * k1_v;
+                vec3 k2_v = normalize(v + 0.5 * dt * k1_a);
+                vec3 k2_a = getGeodesicAccel(p2, k2_v);
+
+                vec3 p3 = p + 0.5 * dt * k2_v;
+                vec3 k3_v = normalize(v + 0.5 * dt * k2_a);
+                vec3 k3_a = getGeodesicAccel(p3, k3_v);
+
+                vec3 p4 = p + dt * k3_v;
+                vec3 k4_v = normalize(v + dt * k3_a);
+                vec3 k4_a = getGeodesicAccel(p4, k4_v);
+
+                p += (dt / 6.0) * (k1_v + 2.0 * k2_v + 2.0 * k3_v + k4_v);
+                v = normalize(v + (dt / 6.0) * (k1_a + 2.0 * k2_a + 2.0 * k3_a + k4_a));
+            }
+
+            vec3 getStarfield(vec3 dir) {
+                float n = sin(dir.x * 60.0) * sin(dir.y * 60.0) * sin(dir.z * 60.0);
+                float star = pow(clamp(n, 0.0, 1.0), 30.0) * 3.0;
+                return vec3(0.008, 0.008, 0.02) + vec3(star);
+            }
+
+            void main() {
+                vec2 uv = (gl_FragCoord.xy - 0.5 * u_resolution.xy) / u_resolution.y;
+
+                vec3 pos = u_cameraPos;
+                vec3 dir = normalize(u_cameraMat * vec3(uv, 1.0));
+
+                vec3 color = vec3(0.0);
+                bool hitHorizon = false;
+                bool hitDisk = false;
+
+                float minDistanceReached = 100.0;
+
+                for (int i = 0; i < MAX_STEPS; i++) {
+                    float r = length(pos);
+                    minDistanceReached = min(minDistanceReached, r);
+
+                    // 1. Event Horizon capture check
+                    if (r <= u_rs) {
+                        hitHorizon = true;
+                        break;
+                    }
+
+                    // 2. Accretion Disk plane intersection with Volumetric Noise
+                    if (abs(pos.y) < 0.07 && r > u_rs * 1.4 && r < u_rs * 5.5) {
+                        float angle = atan(pos.z, pos.x) + u_time * u_diskSpeed * (2.0 / sqrt(r * r * r));
+                        
+                        // Turbulence sampling via noise
+                        vec2 noiseUv = vec2(r * 2.0, angle * 3.0);
+                        float turbulence = snoise(noiseUv) * 0.5 + 0.5;
+                        float diskGlow = smoothstep(u_rs * 5.5, u_rs * 1.8, r) * turbulence;
+
+                        // Relativistic Doppler Beaming
+                        vec3 diskVel = normalize(vec3(-pos.z, 0.0, pos.x));
+                        float doppler = dot(dir, diskVel);
+                        
+                        // Gravitational Redshift factor based on distance
+                        float gravRedshift = sqrt(1.0 - clamp(u_rs / r, 0.0, 0.99));
+
+                        // Base color temperature shift (Doppler Blue + Gravitational Red)
+                        vec3 baseColor = mix(vec3(1.0, 0.25, 0.02), vec3(0.35, 0.65, 1.0), clamp(doppler * 1.5, 0.0, 1.0));
+                        baseColor *= gravRedshift; // Apply gravitational redshift energy loss
+
+                        color = baseColor * diskGlow * (1.0 + doppler * u_dopplerPower) * 3.0;
+                        hitDisk = true;
+                        break;
+                    }
+
+                    // Escaped to deep space
+                    if (r > 30.0) break;
+
+                    // Dynamic step size selection
+                    float dt = clamp(r * 0.04, MIN_STEP, MAX_STEP);
+
+                    // Execute RK4 Integration Step
+                    rk4Step(pos, dir, dt);
+                }
+
+                if (hitHorizon) {
+                    gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+                } else if (hitDisk) {
+                    gl_FragColor = vec4(color, 1.0);
+                } else {
+                    gl_FragColor = vec4(getStarfield(dir), 1.0);
+                }
+            }
+        `;
+
+        function createShader(gl, type, source) {
+            const shader = gl.createShader(type);
+            gl.shaderSource(shader, source);
+            gl.compileShader(shader);
+            if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+                console.error(gl.getShaderInfoLog(shader));
+                gl.deleteShader(shader);
+                return null;
+            }
+            return shader;
+        }
+
+        const program = gl.createProgram();
+        gl.attachShader(program, createShader(gl, gl.VERTEX_SHADER, vsSource));
+        gl.attachShader(program, createShader(gl, gl.FRAGMENT_SHADER, fsSource));
+        gl.linkProgram(program);
+        gl.useProgram(program);
+
+        // Attribute & Uniform Locations
+        const posAttr = gl.getAttribLocation(program, "position");
+        const resUniform = gl.getUniformLocation(program, "u_resolution");
+        const camPosUniform = gl.getUniformLocation(program, "u_cameraPos");
+        const camMatUniform = gl.getUniformLocation(program, "u_cameraMat");
+        const timeUniform = gl.getUniformLocation(program, "u_time");
+
+        // Physics Parameter Uniform Locations
+        const rsUniform = gl.getUniformLocation(program, "u_rs");
+        const diskSpeedUniform = gl.getUniformLocation(program, "u_diskSpeed");
+        const dopplerPowerUniform = gl.getUniformLocation(program, "u_dopplerPower");
+
+        // Quad Vertices
+        const buffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(posAttr);
+        gl.vertexAttribPointer(posAttr, 2, gl.FLOAT, false, 0, 0);
+
+        // --- INTERACTIVE PARAMETERS OBJECT ---
+        const params = {
+            rs: 1.0,
+            diskSpeed: 1.0,
+            dopplerPower: 0.8
+        };
+
+        // --- LIL-GUI CONTROL PANEL SETUP ---
+        const gui = new lil.GUI({ title: 'Physics Parameters' });
+        gui.add(params, 'rs', 0.5, 2.5, 0.1).name('Event Horizon (Rs)');
+        gui.add(params, 'diskSpeed', 0.0, 3.0, 0.1).name('Disk Rotation Speed');
+        gui.add(params, 'dopplerPower', 0.0, 2.0, 0.1).name('Doppler Beaming');
+
+        // Camera Controls
+        let yaw = 0.0;
+        let pitch = 0.2;
+        let distance = 8.0;
+
+        window.addEventListener('mousemove', (e) => {
+            if (e.buttons === 1) { // Left click drag
+                yaw -= e.movementX * 0.005;
+                pitch += e.movementY * 0.005;
+                pitch = Math.max(-1.5, Math.min(1.5, pitch));
+            }
+        });
+
+        window.addEventListener('wheel', (e) => {
+            distance += e.deltaY * 0.005;
+            distance = Math.max(3.0, Math.min(20.0, distance));
+        });
+
+        function getCameraData() {
+            let cx = Math.cos(yaw),   sx = Math.sin(yaw);
+            let cy = Math.cos(pitch), sy = Math.sin(pitch);
+
+            let camPos = [
+                distance * sx * cy,
+                distance * sy,
+                -distance * cx * cy
+            ];
+
+            let forward = [-sx * cy, -sy, cx * cy];
+            let right = [cx, 0, sx];
+            let up = [
+                -sx * sy,
+                cy,
+                cx * sy
+            ];
+
+            let mat = [
+                right[0], right[1], right[2],
+                up[0],    up[1],    up[2],
+                forward[0], forward[1], forward[2]
+            ];
+
+            return { pos: camPos, mat: mat };
+        }
+
+        // Render Loop
+        function render(time) {
+            time *= 0.001; // Convert to seconds
+
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            gl.viewport(0, 0, canvas.width, canvas.height);
+
+            const cam = getCameraData();
+
+            gl.uniform2f(resUniform, canvas.width, canvas.height);
+            gl.uniform3fv(camPosUniform, cam.pos);
+            gl.uniformMatrix3fv(camMatUniform, false, cam.mat);
+            gl.uniform1f(timeUniform, time);
+
+            // Pass GUI parameters to Shader
+            gl.uniform1f(rsUniform, params.rs);
+            gl.uniform1f(diskSpeedUniform, params.diskSpeed);
+            gl.uniform1f(dopplerPowerUniform, params.dopplerPower);
+
+            gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+            requestAnimationFrame(render);
+        }
+
+        requestAnimationFrame(render);
+    </script>
+</body>
+</html>
