@@ -10,7 +10,7 @@ An interactive, real-time 3D visualizer that simulates gravitational light bendi
 
 ---
 
-## 🌌 Overview & Physics Implementation
+##  Overview & Physics Implementation
 
 In General Relativity, mass curves spacetime. Light rays passing near a black hole do not travel in straight lines; instead, their paths bend along geodesics in the Schwarzschild metric.
 
@@ -38,7 +38,7 @@ To run real-time at **60 FPS in a web browser**, the simulation balances numeric
 
 ---
 
-## 🎮 Features & Interactivity
+##  Features & Interactivity
 
 - **360° Free Camera Orbit:** Smooth click-and-drag controls to orbit around the black hole's accretion disk plane.
 - **Dynamic Zoom:** Mouse wheel distance scaling from deep space ($20 R_s$) to the photon sphere edge ($3 R_s$).
@@ -49,7 +49,7 @@ To run real-time at **60 FPS in a web browser**, the simulation balances numeric
 
 ---
 
-## 💻 Tech Stack
+##  Tech Stack
 
 - **Graphics & Shaders:** WebGL 1.0, GLSL (OpenGL Shading Language)
 - **Frontend Stack:** HTML5, JavaScript (ES6+), CSS3
